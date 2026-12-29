@@ -7,17 +7,20 @@ defmodule App.Application do
 
   @impl true
   def start(_type, _args) do
-    children = [
-      AppWeb.Telemetry,
-      App.Repo,
-      {Ecto.Migrator, repos: Application.fetch_env!(:app, :ecto_repos), skip: skip_migrations?()},
-      {DNSCluster, query: Application.get_env(:app, :dns_cluster_query) || :ignore},
-      {Phoenix.PubSub, name: App.PubSub},
-      # Start a worker by calling: App.Worker.start_link(arg)
-      # {App.Worker, arg},
-      # Start to serve requests, typically the last entry
-      AppWeb.Endpoint
-    ]
+    children =
+      [
+        AppWeb.Telemetry,
+        App.Repo,
+        {Ecto.Migrator,
+         repos: Application.fetch_env!(:app, :ecto_repos), skip: skip_migrations?()},
+        {DNSCluster, query: Application.get_env(:app, :dns_cluster_query) || :ignore},
+        {Phoenix.PubSub, name: App.PubSub}
+      ] ++
+        attempt_cleaner_children() ++
+        [
+          # Start to serve requests, typically the last entry
+          AppWeb.Endpoint
+        ]
 
     # See https://hexdocs.pm/elixir/Supervisor.html
     # for other strategies and supported options
@@ -36,5 +39,14 @@ defmodule App.Application do
   defp skip_migrations?() do
     # By default, sqlite migrations are run when using a release
     System.get_env("RELEASE_NAME") == nil
+  end
+
+  defp attempt_cleaner_children do
+    enabled? =
+      :app
+      |> Application.get_env(Charset.ExerciseAttempts.Cleaner, [])
+      |> Keyword.get(:enabled, true)
+
+    if enabled?, do: [Charset.ExerciseAttempts.Cleaner], else: []
   end
 end

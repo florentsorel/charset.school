@@ -36,3 +36,7 @@ config :phoenix_live_view,
 # Sort query params output of verified routes for robust url comparisons
 config :phoenix,
   sort_verified_routes_query_params: true
+
+# Disable the background attempt cleaner in test so periodic ticks never race
+# the SQL sandbox; CleanerTest starts it explicitly under start_supervised!/1.
+config :app, Charset.ExerciseAttempts.Cleaner, enabled: false
