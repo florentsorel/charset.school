@@ -20,6 +20,14 @@ defmodule Charset.ExerciseAttempts do
   alias Charset.Exercise.Step
   alias Charset.Schema
 
+  @default_untouched_ttl_seconds 24 * 60 * 60
+  @default_in_progress_ttl_seconds 30 * 24 * 60 * 60
+
+  @type purge_result :: %{
+          untouched: non_neg_integer(),
+          in_progress: non_neg_integer()
+        }
+
   @doc """
   Persists a freshly generated exercise as an unfinalized attempt: the parent
   row, one step row per position, and the matching child row with the
@@ -149,6 +157,72 @@ defmodule Charset.ExerciseAttempts do
     |> Repo.update!()
 
     get(attempt_id)
+  end
+
+  @doc """
+  Deletes stale unfinalized attempts and cascades to their steps and child
+  tables via the database foreign keys.
+
+  Two retention windows apply:
+
+    * `:untouched_ttl_seconds` (default 24h) - attempts with zero submissions
+      and zero reveals across all steps (e.g. generated on page visit and
+      abandoned).
+    * `:in_progress_ttl_seconds` (default 30 days) - attempts with at least one
+      submitted or revealed step that were never finished.
+
+  Finalized attempts are never deleted.
+  """
+  @spec purge_stale_unfinalized(keyword()) :: purge_result()
+  def purge_stale_unfinalized(opts \\ []) when is_list(opts) do
+    %DateTime{} =
+      now = opts |> Keyword.get(:now, DateTime.utc_now(:second)) |> DateTime.truncate(:second)
+
+    untouched_ttl = Keyword.get(opts, :untouched_ttl_seconds, @default_untouched_ttl_seconds)
+
+    in_progress_ttl =
+      Keyword.get(opts, :in_progress_ttl_seconds, @default_in_progress_ttl_seconds)
+
+    do_purge_stale_unfinalized(now, untouched_ttl, in_progress_ttl)
+  end
+
+  defp do_purge_stale_unfinalized(now, untouched_ttl, in_progress_ttl)
+       when is_integer(untouched_ttl) and untouched_ttl >= 0 and
+              is_integer(in_progress_ttl) and in_progress_ttl >= 0 do
+    untouched_cutoff = DateTime.add(now, -untouched_ttl, :second)
+    in_progress_cutoff = DateTime.add(now, -in_progress_ttl, :second)
+
+    {:ok, result} =
+      Repo.transaction(fn ->
+        touched_unfinalized_ids =
+          from s in Schema.AttemptStep,
+            join: a in Schema.ExerciseAttempt,
+            on: a.id == s.attempt_id,
+            where: a.finalized == false and (s.attempts > 0 or s.revealed == true),
+            select: s.attempt_id
+
+        {untouched_deleted, _} =
+          Repo.delete_all(
+            from a in Schema.ExerciseAttempt,
+              where:
+                a.finalized == false and
+                  a.inserted_at < ^untouched_cutoff and
+                  a.id not in subquery(touched_unfinalized_ids)
+          )
+
+        {in_progress_deleted, _} =
+          Repo.delete_all(
+            from a in Schema.ExerciseAttempt,
+              where:
+                a.finalized == false and
+                  a.inserted_at < ^in_progress_cutoff and
+                  a.id in subquery(touched_unfinalized_ids)
+          )
+
+        %{untouched: untouched_deleted, in_progress: in_progress_deleted}
+      end)
+
+    result
   end
 
   ## Row -> domain assembly
